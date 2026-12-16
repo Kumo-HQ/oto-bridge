@@ -38,7 +38,13 @@ Authenticated POST `/v1/emotions` takes a relative audio path. The endpoint retu
 - Replace only the Oto values with `{"path":"Album/Song.mp3","version":"<current hash>","emotions":["happy","upbeat"]}`. Names are lowercase ASCII slugs up to 48 characters. Send an empty array to clear them. Navidrome reads `oto-emotion:happy` and `oto-emotion:upbeat` as individual moods.
 - Restore a previous full file with `{"path":"Album/Song.mp3","version":"<current hash>","restore":"<previous hash>"}`. A stale hash returns 409. Keep backup space available for a full copy of each distinct edited version. Backups contain audio and are retained until manually removed.
 
-Supports regular ID3v2.4 MP3s up to 128 MiB with no tag flags and at most one plain UTF-8 or ASCII TMOO frame. Unsupported or ambiguous tags are rejected. The writer verifies the audio payload and all non-mood frame bytes before atomic replacement. On Linux use single-link files with the same UID/GID as the bridge. Replacement changes modification time and can change size and inode. Extended filesystem attributes and ACLs are not copied. Refresh cached file fingerprints after a write.
+Supports regular ID3v2.4 MP3s up to 128 MiB with no tag flags and at most one plain UTF-8 or ASCII TMOO frame. Unsupported or ambiguous tags are rejected. The writer verifies the audio payload and all non-mood frame bytes before atomic replacement. Linux requires writable single-link files and a writable parent directory. By default the original and replacement must have matching UID/GID. Replacement changes modification time and can change size and inode. Extended filesystem attributes and ACLs are not copied. Refresh cached file fingerprints after a write.
+
+### Mixed ownership on Linux (0.4.1)
+
+If a song belongs to another user, first consider running the bridge with the matching non-root UID and GID. If replacing writable files under the bridge account is acceptable, set both `OTO_ENABLE_EMOTIONS=true` and `OTO_ALLOW_OWNERSHIP_CHANGE=true` in the container environment and recreate the container. Both default to false. No root privileges or extra capabilities are needed.
+
+The opt-in applies only to emotion edits and restores. The bridge checks write access without truncating the original, attempts to preserve the group and owner on a temporary file and copies the ordinary permission bits. A writable root-owned MP3 can become owned by the bridge account. Restoring a backup restores its bytes, not its original filesystem ownership. Hard links and read-only files remain protected. The parent directory must allow replacement, including any sticky-bit or ACL restrictions. Avoid concurrent writers.
 
 ## Monitoring
 

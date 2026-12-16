@@ -7,6 +7,7 @@ services:
       - "${BRIDGE_BIND_IP:-127.0.0.1}:4534:4534"
     environment:
       OTO_ENABLE_EMOTIONS: "${OTO_ENABLE_EMOTIONS:-false}"
+      OTO_ALLOW_OWNERSHIP_CHANGE: "${OTO_ALLOW_OWNERSHIP_CHANGE:-false}"
       OTO_API_KEY: "${OTO_API_KEY:?Set a random bridge key in .env}"
     volumes:
       - type: bind

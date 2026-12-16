@@ -166,6 +166,79 @@ impl Tag<'_> {
         Ok(out)
     }
 }
+const UNWRITABLE: Failure = (
+    StatusCode::CONFLICT,
+    "MP3 is not writable by the bridge user",
+);
+const DIRECTORY: Failure = (
+    StatusCode::CONFLICT,
+    "MP3 directory does not permit atomic replacement",
+);
+#[cfg(unix)]
+const LINKED: Failure = (
+    StatusCode::CONFLICT,
+    "Hard-linked MP3 cannot be replaced safely",
+);
+#[cfg(unix)]
+const OWNER: Failure = (
+    StatusCode::CONFLICT,
+    "MP3 ownership differs. Match the bridge UID/GID or enable OTO_ALLOW_OWNERSHIP_CHANGE",
+);
+
+#[cfg(unix)]
+fn prepare_replacement(
+    path: &Path,
+    file: &fs::File,
+    allow_change: bool,
+) -> Result<fs::Metadata, Failure> {
+    use rustix::{
+        fs::fchown,
+        process::{Gid, Uid},
+    };
+    use std::os::unix::fs::MetadataExt;
+    let source = fs::symlink_metadata(path).map_err(|_| IO)?;
+    if !source.is_file() {
+        return Err(STALE);
+    }
+    if source.nlink() != 1 {
+        return Err(LINKED);
+    }
+    if source.mode() & 0o222 == 0 {
+        return Err(UNWRITABLE);
+    }
+    // Directory write access alone must never grant metadata editing access.
+    let opened = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|_| UNWRITABLE)?;
+    if !same_source(&source, &opened.metadata().map_err(|_| IO)?) {
+        return Err(STALE);
+    }
+    let tmp = file.metadata().map_err(|_| IO)?;
+    if source.uid() != tmp.uid() || source.gid() != tmp.gid() {
+        if !allow_change {
+            return Err(OWNER);
+        }
+        // Only operate on the staged file. Preserve each ID independently when permitted.
+        if source.gid() != tmp.gid() {
+            let _ = fchown(file, None, Some(Gid::from_raw(source.gid())));
+        }
+        if source.uid() != tmp.uid() {
+            let _ = fchown(file, Some(Uid::from_raw(source.uid())), None);
+        }
+    }
+    Ok(source)
+}
+#[cfg(unix)]
+fn same_source(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.uid() == b.uid()
+        && a.gid() == b.gid()
+        && a.mode() == b.mode()
+        && b.nlink() == 1
+}
 impl Library {
     pub fn emotions(&self, edit: Edit) -> Result<Value, Failure> {
         let path = self.audio_path(&edit.path)?;
@@ -205,43 +278,45 @@ impl Library {
         {
             return Err(STALE);
         }
+        let mut file =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or(IO)?).map_err(|_| DIRECTORY)?;
+        #[cfg(unix)]
+        let meta = prepare_replacement(
+            &path,
+            file.as_file(),
+            std::env::var("OTO_ALLOW_OWNERSHIP_CHANGE").as_deref() == Ok("true"),
+        )?;
+        #[cfg(not(unix))]
+        if fs::metadata(&path)
+            .map_err(|_| IO)?
+            .permissions()
+            .readonly()
+        {
+            return Err(UNWRITABLE);
+        }
         let dest = backup(&version);
         if !dest.try_exists().map_err(|_| IO)? {
             crate::library::write(&dest, &before, false)?;
         }
         if load(&dest)? != before {
+            return Err((StatusCode::CONFLICT, "MP3 backup failed verification"));
+        }
+        file.write_all(&after).map_err(|_| IO)?;
+        file.as_file().sync_all().map_err(|_| IO)?;
+        if self.audio_path(&edit.path)? != path || load(&path)? != before {
             return Err(STALE);
         }
-        let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or(IO)?).map_err(|_| IO)?;
-        file.write_all(&after).map_err(|_| IO)?;
-        let meta = fs::metadata(&path).map_err(|_| IO)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            let tmp = file.as_file().metadata().map_err(|_| IO)?;
-            if meta.nlink() != 1
-                || meta.uid() != tmp.uid()
-                || meta.gid() != tmp.gid()
-                || meta.mode() & 0o222 == 0
-            {
-                return Err((
-                    StatusCode::CONFLICT,
-                    "Use a writable single-link song owned by the bridge UID and GID",
-                ));
+            if !same_source(&meta, &fs::symlink_metadata(&path).map_err(|_| IO)?) {
+                return Err(STALE);
             }
             file.as_file()
                 .set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777))
                 .map_err(|_| IO)?;
         }
-        #[cfg(not(unix))]
-        if meta.permissions().readonly() {
-            return Err(IO);
-        }
-        file.as_file().sync_all().map_err(|_| IO)?;
-        if self.audio_path(&edit.path)? != path || load(&path)? != before {
-            return Err(STALE);
-        }
-        file.persist(&path).map_err(|_| IO)?;
+        file.persist(&path).map_err(|_| DIRECTORY)?;
         Ok(reply(&new, &hash(&after), Some(&version)))
     }
 }
@@ -283,6 +358,30 @@ mod tests {
         invalid[3] = 3;
         assert!(parse(&invalid).is_err());
     }
+    #[cfg(unix)]
+    #[test]
+    fn opt_in_still_rejects_readonly_and_linked_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.mp3");
+        fs::write(&path, sample()).unwrap();
+        let tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(
+            prepare_replacement(&path, tmp.as_file(), true).unwrap_err(),
+            UNWRITABLE
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        let meta = prepare_replacement(&path, tmp.as_file(), true).unwrap();
+        fs::hard_link(&path, dir.path().join("copy.mp3")).unwrap();
+        assert!(!same_source(&meta, &fs::metadata(&path).unwrap()));
+        assert_eq!(
+            prepare_replacement(&path, tmp.as_file(), true).unwrap_err(),
+            LINKED
+        );
+        assert_eq!(fs::read(path).unwrap(), sample());
+    }
+
     #[test]
     fn version_check_backup_and_restore() {
         let dir = tempfile::tempdir().unwrap();
