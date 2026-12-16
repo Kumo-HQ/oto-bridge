@@ -2,6 +2,16 @@
 
 Publish time-synced lyrics from [Oto](https://github.com/Kumo-HQ/oto) to a mounted music library. A small Rust service writes a UTF-8 LRC file next to an existing audio file. It does not need a Navidrome login, a database, a music index or a background scan.
 
+## Container image
+
+[GitHub Actions](https://github.com/Kumo-HQ/oto-bridge/actions/workflows/container.yml) tests pull requests and publishes Linux amd64 images to GitHub Container Registry after the Rust tests and release build pass. Pushes to main update `latest` and `sha-<full commit SHA>`. Version tags such as `v0.1.0` publish the matching tag without moving `latest`. Run the workflow manually on main to rebuild.
+
+```sh
+docker pull ghcr.io/kumo-hq/oto-bridge:latest
+```
+
+To use a published image in Compose, replace `build: .` with `image: ghcr.io/kumo-hq/oto-bridge:latest`. Pin a SHA tag for reproducible deployments. If the package is private, authenticate with GHCR before pulling.
+
 ## Run with Docker Compose
 
 1. Clone this repository. Copy `.env.example` to `.env`. Set `OTO_API_KEY` to a random secret, for example the output of `openssl rand -hex 32`.
