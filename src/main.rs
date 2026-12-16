@@ -42,9 +42,67 @@ fn authorize(headers: &HeaderMap, service: &Service) -> Result<(), Failure> {
     }
 }
 async fn health(State(state): State<Arc<Service>>, headers: HeaderMap) -> Reply {
-    authorize(&headers, &state)?;
-    Ok(Json(json!({"bridge":1})))
+    // Oto also uses this route to verify a supplied key during setup.
+    if headers.contains_key("authorization") {
+        authorize(&headers, &state)?;
+    }
+    Ok(Json(json!({"bridge":1,"status":"ok"})))
 }
+async fn version() -> Json<Value> {
+    Json(json!({"bridge":1,"version":env!("CARGO_PKG_VERSION")}))
+}
+
+async fn ready(State(state): State<Arc<Service>>) -> (StatusCode, Json<Value>) {
+    let (music, backups) = tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .lock()
+            .map(|lib| lib.readiness())
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    let ok = music && backups;
+    (
+        if ok {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        Json(json!({"status":if ok{"ready"}else{"unavailable"},"music":music,"backups":backups})),
+    )
+}
+
+// Docker can run the probe without installing curl or exposing a credential.
+fn probe(listen: &str) -> std::io::Result<bool> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
+        time::Duration,
+    };
+    let mut addr: SocketAddr = listen
+        .parse()
+        .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let timeout = Duration::from_secs(2);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    write!(
+        stream,
+        "GET /ready HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut status = String::new();
+    BufReader::new(stream).read_line(&mut status)?;
+    Ok(status.split_whitespace().nth(1) == Some("200"))
+}
+
 async fn lyrics(
     State(state): State<Arc<Service>>,
     headers: HeaderMap,
@@ -60,6 +118,13 @@ async fn lyrics(
 }
 #[tokio::main]
 async fn main() {
+    let listen = env::var("LISTEN").unwrap_or("127.0.0.1:4534".into());
+    if env::args().nth(1).as_deref() == Some("healthcheck") {
+        if !probe(&listen).unwrap_or(false) {
+            std::process::exit(1)
+        }
+        return;
+    }
     let key = env::var("OTO_API_KEY").expect("Set OTO_API_KEY");
     assert!(
         key.len() >= 32 && key.bytes().all(|b| b.is_ascii_graphic()),
@@ -72,16 +137,24 @@ async fn main() {
     .expect("Check music and backup directories");
     let app = Router::new()
         .route("/health", get(health))
+        .route("/ready", get(ready))
+        .route("/version", get(version))
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
         .route("/v1/lyrics", post(lyrics))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(Arc::new(Service {
             key,
             library: Mutex::new(library),
         }));
-    let listener =
-        tokio::net::TcpListener::bind(env::var("LISTEN").unwrap_or("127.0.0.1:4534".into()))
-            .await
-            .unwrap();
+    let listener = tokio::net::TcpListener::bind(listen).await.unwrap();
     println!("Oto Bridge listening on {}", listener.local_addr().unwrap());
     axum::serve(listener, app).await.unwrap();
 }

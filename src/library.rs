@@ -117,6 +117,26 @@ impl Library {
         }
         Ok(Self { root, backups })
     }
+    pub fn readiness(&self) -> (bool, bool) {
+        fn accessible(path: &Path) -> bool {
+            if !path.is_dir() || path.read_dir().is_err() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                // Avoid creating probe files that trigger music library scans.
+                use rustix::fs::{access, Access};
+                access(path, Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK).is_ok()
+            }
+            #[cfg(not(unix))]
+            {
+                tempfile::NamedTempFile::new_in(path)
+                    .and_then(|file| file.close())
+                    .is_ok()
+            }
+        }
+        (accessible(&self.root), accessible(&self.backups))
+    }
     fn destination(&self, relative: &str) -> Result<PathBuf, Failure> {
         let mut path = self.root.clone();
         if relative.len() > 4096

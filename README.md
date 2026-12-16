@@ -28,9 +28,29 @@ Navidrome may report a virtual path. Only configure a prefix matching the real f
 
 Existing lyrics are backed up before replacement. **Restore previous** in the confirmation dialog restores the prior file while leaving local edits intact. First-time creation has no previous version. Backups are retained until the operator removes them.
 
+## Monitoring
+
+Use an HTTP(S) monitor in Uptime Kuma with method GET, expected status 200 and no authentication. Replace the example host with your reverse proxy or use the service name inside a shared Docker network.
+
+| Endpoint | Checks | Example response |
+| --- | --- | --- |
+| `GET /health` | The HTTP service is responding | `{"bridge":1,"status":"ok"}` |
+| `GET /ready` | The music and backup directories are accessible | `{"status":"ready","music":true,"backups":true}` |
+| `GET /version` | Installed release and API version | `{"bridge":1,"version":"0.2.0"}` |
+
+```sh
+curl -fsS http://127.0.0.1:4534/health
+curl -fsS http://127.0.0.1:4534/ready
+curl -fsS http://127.0.0.1:4534/version
+```
+
+For a single uptime monitor use `/health`. Add a second monitor for `/ready` to alert on HTTP 503 when either folder fails. Docker checks `/ready` every 30 seconds. On Linux this checks directory listing and read, write and traversal permissions without creating probe files. It does not check individual album permissions, free space or Navidrome connectivity. The Windows native build tests temporary file creation and removal.
+
+Oto sends its key to `/health` during setup. If an Authorization header is supplied, an invalid credential returns 401. Keep the bridge itself private or expose only monitoring routes through your reverse proxy.
+
 ## Protocol
 
-All calls require `Authorization: Bearer <key>`. GET `/health` returns `{"bridge":1}`. POST `/v1/lyrics` accepts JSON.
+POST `/v1/lyrics` requires `Authorization: Bearer <key>` and accepts JSON.
 
 - Preview with `{"path":"Artist/Song.flac"}`. The response includes the destination and its SHA-256 version or `missing`.
 - Save with the same path, the preview's `version` and `lyrics`, for example `"[00:01.00]First line\n[00:04.50]Second line\n"`. Use minutes, seconds, and hundredths, one timed line per row in chronological order. The limit is 512 KiB.

@@ -98,3 +98,32 @@ fn refuses_symbolic_links() {
     assert!(lib.handle(req("other.flac")).is_err());
     assert!(lib.handle(save("missing", "[00:01.00]x")).is_err());
 }
+
+#[tokio::test]
+async fn monitoring_requires_no_key_but_checks_supplied_credentials() {
+    let (dir, lib) = fixture();
+    let state = Arc::new(Service {
+        key: "private".into(),
+        library: Mutex::new(lib),
+    });
+    let mut headers = HeaderMap::new();
+    let result = health(State(state.clone()), headers.clone()).await.unwrap();
+    assert_eq!(result.0["bridge"], 1);
+    assert_eq!(version().await.0["version"], env!("CARGO_PKG_VERSION"));
+    headers.insert("authorization", "Bearer wrong".parse().unwrap());
+    assert_eq!(
+        health(State(state.clone()), headers.clone())
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    headers.insert("authorization", "Bearer private".parse().unwrap());
+    assert!(health(State(state.clone()), headers).await.is_ok());
+    assert_eq!(ready(State(state.clone())).await.0, StatusCode::OK);
+    std::fs::remove_dir(dir.path().join("backup")).unwrap();
+    let (status, body) = ready(State(state)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body.0["music"], true);
+    assert_eq!(body.0["backups"], false);
+}
