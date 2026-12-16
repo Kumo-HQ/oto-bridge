@@ -28,6 +28,18 @@ Navidrome may report a virtual path. Only configure a prefix matching the real f
 
 Existing lyrics are backed up before replacement. **Restore previous** in the confirmation dialog restores the prior file while leaving local edits intact. First-time creation has no previous version. Backups are retained until the operator removes them.
 
+## Optional MP3 emotion tags (v0.4.0)
+
+Disabled by default. Set `OTO_ENABLE_EMOTIONS=true` only on a backed-up library after testing copies. This gives holders of the bridge key write access to supported MP3 metadata. The audio mount must be writable for the bridge. Navidrome can keep a read-only mount. Use one writer and allow time for a scan after edits.
+
+Authenticated POST `/v1/emotions` takes a relative audio path. The endpoint returns the current file SHA-256 as `version`, Oto names as `emotions`, unrelated TMOO entries as `otherMoods`, `changed` and the previous hash for an edit.
+
+- Preview with `{"path":"Album/Song.mp3"}`.
+- Replace only the Oto values with `{"path":"Album/Song.mp3","version":"<current hash>","emotions":["happy","upbeat"]}`. Names are lowercase ASCII slugs up to 48 characters. Send an empty array to clear them. Navidrome reads `oto-emotion:happy` and `oto-emotion:upbeat` as individual moods.
+- Restore a previous full file with `{"path":"Album/Song.mp3","version":"<current hash>","restore":"<previous hash>"}`. A stale hash returns 409. Keep backup space available for a full copy of each distinct edited version. Backups contain audio and are retained until manually removed.
+
+Supports regular ID3v2.4 MP3s up to 128 MiB with no tag flags and at most one plain UTF-8 or ASCII TMOO frame. Unsupported or ambiguous tags are rejected. The writer verifies the audio payload and all non-mood frame bytes before atomic replacement. On Linux use single-link files with the same UID/GID as the bridge. Replacement changes modification time and can change size and inode. Extended filesystem attributes and ACLs are not copied. Refresh cached file fingerprints after a write.
+
 ## Monitoring
 
 Use an HTTP(S) monitor in Uptime Kuma with method GET, expected status 200 and no authentication. Replace the example host with your reverse proxy or use the service name inside a shared Docker network.

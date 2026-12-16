@@ -27,7 +27,7 @@ const CONFLICT: Failure = (
 const LIMIT: u64 = 512 * 1024;
 pub struct Library {
     root: PathBuf,
-    backups: PathBuf,
+    pub(crate) backups: PathBuf,
 }
 fn digest(body: &[u8]) -> String {
     format!("{:x}", Sha256::digest(body))
@@ -52,7 +52,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     }
     Ok(Some(bytes))
 }
-fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), Failure> {
+pub(crate) fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), Failure> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or(PATH)?).map_err(|_| IO)?;
     file.write_all(data).map_err(|_| IO)?;
     #[cfg(unix)]
@@ -178,6 +178,9 @@ impl Library {
         Ok(found)
     }
     fn destination(&self, relative: &str) -> Result<PathBuf, Failure> {
+        Ok(self.audio_path(relative)?.with_extension("lrc"))
+    }
+    pub(crate) fn audio_path(&self, relative: &str) -> Result<PathBuf, Failure> {
         let mut path = self.root.clone();
         if relative.len() > 4096
             || relative.contains(['\\', ':'])
@@ -227,7 +230,7 @@ impl Library {
         ) {
             return Err(PATH);
         }
-        Ok(path.with_extension("lrc"))
+        Ok(path)
     }
     pub fn handle(&self, req: Request) -> Result<Value, Failure> {
         let dest = self.destination(&req.path)?;

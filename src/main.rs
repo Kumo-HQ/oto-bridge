@@ -1,3 +1,4 @@
+mod emotions;
 mod library;
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -139,6 +140,22 @@ async fn lyrics(
     .await
     .map_err(|_| library::IO)?
 }
+async fn emotions(
+    State(state): State<Arc<Service>>,
+    headers: HeaderMap,
+    Json(req): Json<emotions::Edit>,
+) -> Reply {
+    authorize(&headers, &state)?;
+    if env::var("OTO_ENABLE_EMOTIONS").as_deref() != Ok("true") {
+        return Err((StatusCode::FORBIDDEN, "Emotion editing disabled"));
+    }
+    tokio::task::spawn_blocking(move || {
+        let lib = state.library.lock().map_err(|_| library::IO)?;
+        lib.emotions(req).map(Json)
+    })
+    .await
+    .map_err(|_| library::IO)?
+}
 #[tokio::main]
 async fn main() {
     let listen = env::var("LISTEN").unwrap_or("127.0.0.1:4534".into());
@@ -171,6 +188,7 @@ async fn main() {
                 response
             },
         ))
+        .route("/v1/emotions", post(emotions))
         .route("/v1/lyrics", post(lyrics))
         .route("/v1/resolve", post(resolve))
         .layer(DefaultBodyLimit::max(1024 * 1024))
