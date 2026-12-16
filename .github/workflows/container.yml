@@ -39,13 +39,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test and build the runtime image
-        run: |
-          docker build --pull \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --tag "$IMAGE:sha-$GITHUB_SHA" .
-
       - name: Publish tested image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,7 +52,8 @@ jobs:
           fi
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          docker push "$IMAGE:sha-$GITHUB_SHA"
-          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:$tag"
-          docker push "$IMAGE:$tag"
+          docker buildx build --pull --platform linux/amd64 --provenance=false --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE:sha-$GITHUB_SHA" --tag "$IMAGE:$tag" .
           docker buildx imagetools inspect "$IMAGE:$tag"
