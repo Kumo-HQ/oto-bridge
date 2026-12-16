@@ -137,6 +137,46 @@ impl Library {
         }
         (accessible(&self.root), accessible(&self.backups))
     }
+    // Match the middle 64 KiB of the original recording, never a transcoded stream.
+    pub fn resolve(&self, size: u64, hash: &str) -> Result<Option<String>, Failure> {
+        use std::io::{Seek, SeekFrom};
+        if size == 0 || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PATH);
+        }
+        let len = size.min(65536);
+        let mut stack = vec![self.root.clone()];
+        let mut found = None;
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(dir).map_err(|_| IO)? {
+                let entry = entry.map_err(|_| IO)?;
+                let kind = entry.file_type().map_err(|_| IO)?;
+                let path = entry.path();
+                if kind.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !kind.is_file() || entry.metadata().map_err(|_| IO)?.len() != size {
+                    continue;
+                }
+                let Some(name) = path.strip_prefix(&self.root).ok().and_then(Path::to_str) else {
+                    continue;
+                };
+                let name = name.replace(std::path::MAIN_SEPARATOR, "/");
+                if self.destination(&name).is_err() {
+                    continue;
+                }
+                let mut file = fs::File::open(path).map_err(|_| IO)?;
+                file.seek(SeekFrom::Start((size - len) / 2))
+                    .map_err(|_| IO)?;
+                let mut bytes = vec![0; len as usize];
+                file.read_exact(&mut bytes).map_err(|_| IO)?;
+                if digest(&bytes) == hash && found.replace(name).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(found)
+    }
     fn destination(&self, relative: &str) -> Result<PathBuf, Failure> {
         let mut path = self.root.clone();
         if relative.len() > 4096
@@ -204,11 +244,15 @@ impl Library {
         let prefix = format!("{}-", digest(name.as_bytes()));
         let backup_path = |hash: &str| self.backups.join(format!("{prefix}{hash}.bak"));
         let mut after = version.clone();
-        if req.lyrics.is_some() || req.restore.is_some() {
+        if req.lyrics.is_some() || req.restore.is_some() || req.archive {
             if req.version.as_ref() != Some(&version) {
                 return Err(CONFLICT);
             }
+            if req.archive && (req.lyrics.is_some() || req.restore.is_some() || current.is_none()) {
+                return Err(CONFLICT);
+            }
             let data = match (req.lyrics, req.restore) {
+                (None, None) if req.archive => Vec::new(),
                 (Some(text), None) if valid(&text) => text.into_bytes(),
                 (None, Some(hash))
                     if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
@@ -221,7 +265,11 @@ impl Library {
                 }
                 _ => return Err(INVALID),
             };
-            after = digest(&data);
+            after = if req.archive {
+                "missing".into()
+            } else {
+                digest(&data)
+            };
             if after != version {
                 if let Some(old) = &current {
                     let backup = backup_path(&version);
@@ -234,7 +282,15 @@ impl Library {
                 if read(&dest)? != current {
                     return Err(CONFLICT);
                 }
-                write(&dest, &data, current.is_some())?;
+                if req.archive {
+                    // Only withdraw the exact version after verifying a recoverable copy.
+                    if read(&backup_path(&version))? != current || read(&dest)? != current {
+                        return Err(CONFLICT);
+                    }
+                    fs::remove_file(&dest).map_err(|_| IO)?;
+                } else {
+                    write(&dest, &data, current.is_some())?;
+                }
             }
         }
         Ok(

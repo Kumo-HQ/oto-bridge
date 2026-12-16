@@ -18,6 +18,7 @@ fn req(path: &str) -> Request {
         version: None,
         lyrics: None,
         restore: None,
+        archive: false,
     }
 }
 fn save(version: &str, text: &str) -> Request {
@@ -126,4 +127,53 @@ async fn monitoring_requires_no_key_but_checks_supplied_credentials() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body.0["music"], true);
     assert_eq!(body.0["backups"], false);
+}
+
+#[test]
+fn archive_and_recover() {
+    let (dir, lib) = fixture();
+    let text = "[00:01.00]Hello";
+    let saved = lib.handle(save("missing", text)).unwrap();
+    let hash = saved["version"].as_str().unwrap();
+    let archive = |v: &str| Request {
+        archive: true,
+        version: Some(v.into()),
+        ..req("夜.flac")
+    };
+    assert!(lib.handle(archive("stale")).is_err());
+    assert!(lib
+        .handle(Request {
+            lyrics: Some(text.into()),
+            ..archive(hash)
+        })
+        .is_err());
+    let result = lib.handle(archive(hash)).unwrap();
+    assert_eq!(result["version"], "missing");
+    assert_eq!(result["previous"], hash);
+    assert!(!dir.path().join("music/夜.lrc").exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("music/夜.flac")).unwrap(),
+        b"audio"
+    );
+    assert!(lib.handle(archive("missing")).is_err());
+    lib.handle(Request {
+        version: Some("missing".into()),
+        restore: Some(hash.into()),
+        ..req("夜.flac")
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("music/夜.lrc")).unwrap(),
+        text
+    );
+}
+#[test]
+fn resolves_only_unique_audio() {
+    use sha2::{Digest, Sha256};
+    let (dir, lib) = fixture();
+    let hash = format!("{:x}", Sha256::digest(b"audio"));
+    assert_eq!(lib.resolve(5, &hash).unwrap().as_deref(), Some("夜.flac"));
+    assert_eq!(lib.resolve(6, &hash).unwrap(), None);
+    std::fs::write(dir.path().join("music/copy.wav"), b"audio").unwrap();
+    assert_eq!(lib.resolve(5, &hash).unwrap(), None);
 }

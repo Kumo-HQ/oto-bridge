@@ -16,8 +16,8 @@ To use a published image in Compose, replace `build: .` with `image: ghcr.io/kum
 
 1. Clone this repository. Copy `.env.example` to `.env`. Set `OTO_API_KEY` to a random secret, for example the output of `openssl rand -hex 32`.
 2. Set absolute paths for the existing music directory and a separate private backup directory. Run the service as a non-root UID/GID with write access to both. Navidrome can mount the music directory read-only. New lyrics are readable by other users of the music filesystem.
-3. Run `docker compose up -d --build`. This builds from source. The example publishes port 4534 on loopback only.
-4. On the same machine use `http://127.0.0.1:4534`. For a remote server use an HTTPS reverse proxy with a trusted certificate. Pass the Authorization header through. Keep this service private. Anyone with the key can replace lyrics throughout the mounted library.
+3. Run `docker compose up -d --build`. This builds from source. The example defaults to loopback. To allow access from your trusted LAN, set `BRIDGE_BIND_IP` in `.env` to the Docker host’s LAN IPv4 address before starting Compose. For example, `BRIDGE_BIND_IP=192.168.1.50` makes the Oto base URL `http://192.168.1.50:4534`. Restrict access to trusted devices. HTTP sends the key and lyrics unencrypted.
+4. With the default binding use `http://127.0.0.1:4534`. For a remote server use an HTTPS reverse proxy with a trusted certificate. Pass the Authorization header through. Keep this service private. Anyone with the key can replace lyrics throughout the mounted library.
 5. Sign into Navidrome in Oto. Open **Settings → Oto Bridge**, enter the bridge URL, key and Navidrome music root, then choose **Test and save**. The key is separate from your Navidrome credentials.
 
 ## Publish a song
@@ -50,11 +50,14 @@ Oto sends its key to `/health` during setup. If an Authorization header is suppl
 
 ## Protocol
 
+Authenticated POST `/v1/resolve` accepts `size` in bytes and `sha256` of the middle 65536 bytes (or the whole file if smaller), starting at floor((size − sample length) / 2). It walks the mounted library, skips symlinks and returns a relative audio `path` only for a unique match. No match or duplicates return a null path. This read-only fallback supports virtual paths without a persistent index.
+
 POST `/v1/lyrics` requires `Authorization: Bearer <key>` and accepts JSON.
 
 - Preview with `{"path":"Artist/Song.flac"}`. The response includes the destination and its SHA-256 version or `missing`.
 - Save with the same path, the preview's `version` and `lyrics`, for example `"[00:01.00]First line\n[00:04.50]Second line\n"`. Use minutes, seconds, and hundredths, one timed line per row in chronological order. The limit is 512 KiB.
 - Restore with the audio path, the current version and `restore` set to the previous hash returned by the save. Backup filenames are SHA256(relative LRC path), a hyphen, SHA256(original contents) and `.bak`.
+- From 0.3.0, archive a mistaken upload with the audio path, exact current version and `"archive":true`. The bridge verifies a backup before removing the sidecar and returns version `missing`. To undo, send the same path, version `missing` and `restore` set to the archived hash returned in `previous`.
 - A stale version returns HTTP 409. Preview and review again. Identical writes do nothing.
 
 Use one instance per trusted library. File operations are serialized in-process. Writes use temporary files and atomic publication. The bridge rejects traversal and symbolic links and checks for changes before writing. It cannot protect against another process replacing directories during a write. Avoid concurrent external writers and do not mount untrusted, user-writable trees. Back up your library independently.

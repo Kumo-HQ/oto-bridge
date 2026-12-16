@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     user: "${BRIDGE_UID:-1000}:${BRIDGE_GID:-1000}"
     ports:
-      - "127.0.0.1:4534:4534"
+      - "${BRIDGE_BIND_IP:-127.0.0.1}:4534:4534"
     environment:
       OTO_API_KEY: "${OTO_API_KEY:?Set a random bridge key in .env}"
     volumes:

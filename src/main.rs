@@ -21,6 +21,8 @@ struct Request {
     version: Option<String>,
     lyrics: Option<String>,
     restore: Option<String>,
+    #[serde(default)]
+    archive: bool,
 }
 
 struct Service {
@@ -103,6 +105,27 @@ fn probe(listen: &str) -> std::io::Result<bool> {
     Ok(status.split_whitespace().nth(1) == Some("200"))
 }
 
+#[derive(Deserialize)]
+struct Fingerprint {
+    size: u64,
+    sha256: String,
+}
+
+async fn resolve(
+    State(state): State<Arc<Service>>,
+    headers: HeaderMap,
+    Json(input): Json<Fingerprint>,
+) -> Reply {
+    authorize(&headers, &state)?;
+    tokio::task::spawn_blocking(move || {
+        let lib = state.library.lock().map_err(|_| library::IO)?;
+        let path = lib.resolve(input.size, &input.sha256)?;
+        Ok(Json(json!({"path":path})))
+    })
+    .await
+    .map_err(|_| library::IO)?
+}
+
 async fn lyrics(
     State(state): State<Arc<Service>>,
     headers: HeaderMap,
@@ -149,6 +172,7 @@ async fn main() {
             },
         ))
         .route("/v1/lyrics", post(lyrics))
+        .route("/v1/resolve", post(resolve))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(Arc::new(Service {
             key,
