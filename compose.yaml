@@ -1,0 +1,24 @@
+services:
+  oto-bridge:
+    build: .
+    restart: unless-stopped
+    user: "${BRIDGE_UID:-1000}:${BRIDGE_GID:-1000}"
+    ports:
+      - "127.0.0.1:4534:4534"
+    environment:
+      OTO_API_KEY: "${OTO_API_KEY:?Set a random bridge key in .env}"
+    volumes:
+      - type: bind
+        source: "${MUSIC_DIR:?Set the music directory in .env}"
+        target: /music
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${BACKUP_DIR:?Set the backup directory in .env}"
+        target: /backups
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

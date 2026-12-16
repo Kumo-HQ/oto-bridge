@@ -1,0 +1,34 @@
+# Oto Bridge
+
+Publish time-synced lyrics from [Oto](https://github.com/Kumo-HQ/oto) to a mounted music library. A small Rust service writes a UTF-8 LRC file next to an existing audio file. It does not need a Navidrome login, a database, a music index or a background scan.
+
+## Run with Docker Compose
+
+1. Clone this repository. Copy `.env.example` to `.env`. Set `OTO_API_KEY` to a random secret, for example the output of `openssl rand -hex 32`.
+2. Set absolute paths for the existing music directory and a separate private backup directory. Run the service as a non-root UID/GID with write access to both. Navidrome can mount the music directory read-only. New lyrics are readable by other users of the music filesystem.
+3. Run `docker compose up -d --build`. This builds from source. The example publishes port 4534 on loopback only.
+4. On the same machine use `http://127.0.0.1:4534`. For a remote server use an HTTPS reverse proxy with a trusted certificate. Pass the Authorization header through. Keep this service private. Anyone with the key can replace lyrics throughout the mounted library.
+5. Sign into Navidrome in Oto. Open **Settings → Oto Bridge**, enter the bridge URL, key and Navidrome music root, then choose **Test and save**. The key is separate from your Navidrome credentials.
+
+## Publish a song
+
+Open **Lyrics Studio**, save timing edits locally, choose **Publish lyrics**, and confirm the exact relative audio filename. For example, `Artist/Album/01 - Song.flac` gives `Artist/Album/01 - Song.lrc`. Choose **Preview** before confirming. Oto checks the result using Navidrome's getLyricsBySongId. If the returned lyrics differ, check competing lyric files and [LyricsPriority](https://www.navidrome.org/docs/usage/configuration-options/).
+
+Navidrome may report a virtual path. Only configure a prefix matching the real folder seen by Navidrome (e.g. `/music`). Oto strips it from the reported path. Leave the prefix empty to enter paths manually. The service checks existence but cannot confirm recording identity. Check the filename, especially for live versions, multiple libraries or songs sharing a stem.
+
+Existing lyrics are backed up before replacement. **Restore previous** in the confirmation dialog restores the prior file while leaving local edits intact. First-time creation has no previous version. Backups are retained until the operator removes them.
+
+## Protocol
+
+All calls require `Authorization: Bearer <key>`. GET `/health` returns `{"bridge":1}`. POST `/v1/lyrics` accepts JSON.
+
+- Preview with `{"path":"Artist/Song.flac"}`. The response includes the destination and its SHA-256 version or `missing`.
+- Save with the same path, the preview's `version` and `lyrics`, for example `"[00:01.00]First line\n[00:04.50]Second line\n"`. Use minutes, seconds, and hundredths, one timed line per row in chronological order. The limit is 512 KiB.
+- Restore with the audio path, the current version and `restore` set to the previous hash returned by the save. Backup filenames are SHA256(relative LRC path), a hyphen, SHA256(original contents) and `.bak`.
+- A stale version returns HTTP 409. Preview and review again. Identical writes do nothing.
+
+Use one instance per trusted library. File operations are serialized in-process. Writes use temporary files and atomic publication. The bridge rejects traversal and symbolic links and checks for changes before writing. It cannot protect against another process replacing directories during a write. Avoid concurrent external writers and do not mount untrusted, user-writable trees. Back up your library independently.
+
+## Development
+
+Run `cargo test --locked`. For native execution configure `MUSIC_ROOT`, `BACKUP_ROOT` and `OTO_API_KEY`. The native listener defaults to `127.0.0.1:4534`. The container listens on all interfaces inside Docker.
