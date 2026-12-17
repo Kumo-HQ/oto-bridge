@@ -83,3 +83,11 @@ Use one instance per trusted library. File operations are serialized in-process.
 ## Development
 
 Run `cargo test --locked`. For native execution configure `MUSIC_ROOT`, `BACKUP_ROOT` and `OTO_API_KEY`. The native listener defaults to `127.0.0.1:4534`. The container listens on all interfaces inside Docker.
+
+## Audio Studio (0.5.0)
+
+Disabled by default. Set `OTO_ENABLE_AUDIO=true` in the container environment and recreate the bridge to allow authenticated MP3 replacement. Use one writer and test with copies first. Keep the backup mount persistent, writable, separate from all music libraries and large enough for originals, intermediate audio and retained edits. The image includes FFmpeg. For native runs put ffmpeg on PATH. The same MP3 permission and ownership restrictions as emotion editing apply.
+
+POST /v1/audio with the existing bearer key and relative path. Action `inspect` returns the current combined version, optional sidecar text and restore availability. Action `trim` requires that version and integer `startMs` and `endMs` for a single kept interval of at least one second. It stream-copies MP3 frames and keeps supported ID3 tags. A matching lowercase .lrc file is shifted, dropping line starts outside [start, end). If absent, optional `lyrics` supplies the original synced LRC. Only simple UTF-8 [mm:ss.xx] lines in timestamp order are supported. Do not use language-specific sidecars, multiple recordings sharing one lyric file or other competing lyric sources. Embedded lyrics, chapter frames, some tag variants and MP3s above 128 MiB are unsupported.
+
+Action `restore` requires the current version. It restores the previous MP3 and sidecar, removing a sidecar created by the trim. Backups include an audio-*.json manifest with the relative recording path, MP3 and optional LRC filename. The bridge verifies both originals before writing. Each file is replaced separately with rollback on audio rename failure. A crash between replacements can require manual recovery. Stop other writers and use the matching manifest to recover both files if needed. Edits made later, including automatic tag writes, can invalidate one-click restore. Backups remain until manually removed. Navidrome must rescan to see the new duration or lyrics.

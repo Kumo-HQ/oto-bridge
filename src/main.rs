@@ -1,3 +1,4 @@
+mod audio;
 mod emotions;
 mod library;
 use axum::{
@@ -156,6 +157,26 @@ async fn emotions(
     .await
     .map_err(|_| library::IO)?
 }
+async fn audio_edit(
+    State(state): State<Arc<Service>>,
+    headers: HeaderMap,
+    Json(req): Json<audio::Edit>,
+) -> Reply {
+    authorize(&headers, &state)?;
+    if env::var("OTO_ENABLE_AUDIO").as_deref() != Ok("true") {
+        return Err((StatusCode::FORBIDDEN, "Audio editing disabled"));
+    }
+    tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .lock()
+            .map_err(|_| library::IO)?
+            .edit_audio(req)
+            .map(Json)
+    })
+    .await
+    .map_err(|_| library::IO)?
+}
 #[tokio::main]
 async fn main() {
     let listen = env::var("LISTEN").unwrap_or("127.0.0.1:4534".into());
@@ -188,6 +209,7 @@ async fn main() {
                 response
             },
         ))
+        .route("/v1/audio", post(audio_edit))
         .route("/v1/emotions", post(emotions))
         .route("/v1/lyrics", post(lyrics))
         .route("/v1/resolve", post(resolve))

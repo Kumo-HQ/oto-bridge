@@ -32,7 +32,7 @@ pub struct Library {
 fn digest(body: &[u8]) -> String {
     format!("{:x}", Sha256::digest(body))
 }
-fn read(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
+pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(m) if m.is_file() && m.len() <= LIMIT => (),
@@ -73,7 +73,7 @@ pub(crate) fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), Failu
     }
     Ok(())
 }
-fn valid(body: &str) -> bool {
+pub(crate) fn valid(body: &str) -> bool {
     if body.trim().is_empty() || body.len() as u64 > LIMIT || body.contains('\0') {
         return false;
     }

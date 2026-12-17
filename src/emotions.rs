@@ -27,10 +27,10 @@ pub struct Edit {
     pub emotions: Option<Vec<String>>,
     pub restore: Option<String>,
 }
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-fn load(path: &Path) -> Result<Vec<u8>, Failure> {
+pub(crate) fn load(path: &Path) -> Result<Vec<u8>, Failure> {
     let meta = fs::symlink_metadata(path).map_err(|_| IO)?;
     if !meta.is_file() || meta.len() > LIMIT {
         return Err(BAD);
@@ -186,7 +186,7 @@ const OWNER: Failure = (
 );
 
 #[cfg(unix)]
-fn prepare_replacement(
+pub(crate) fn prepare_replacement(
     path: &Path,
     file: &fs::File,
     allow_change: bool,
@@ -230,7 +230,7 @@ fn prepare_replacement(
     Ok(source)
 }
 #[cfg(unix)]
-fn same_source(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+pub(crate) fn same_source(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     a.dev() == b.dev()
         && a.ino() == b.ino()
