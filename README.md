@@ -84,6 +84,25 @@ Use one instance per trusted library. File operations are serialized in-process.
 
 Run `cargo test --locked`. For native execution configure `MUSIC_ROOT`, `BACKUP_ROOT` and `OTO_API_KEY`. The native listener defaults to `127.0.0.1:4534`. The container listens on all interfaces inside Docker.
 
+## Supplementary metadata (0.6.0)
+
+Use authenticated `POST /v1/metadata` with the same bearer key as lyrics. The service stores private JSON objects under `BACKUP_ROOT/metadata/`. Keep this directory when moving or pruning backups. Nothing is added to the music library. All clients with the same Bridge key share these records.
+
+```json
+{
+  "language": "ja",
+  "feature": "furigana",
+  "schema": 1,
+  "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+```
+
+Omit `data` to look up a record. Include a JSON object in `data` to create it if absent. Responses contain `created` and `data` (null for a lookup miss). If another client saved first, the existing object is returned unchanged. The endpoint does not overwrite or delete records. A new generation can use a new schema version.
+
+Language and feature are independent lowercase alphanumeric identifiers with optional internal hyphens, up to 48 characters each. Schema is a positive 32-bit integer. Fingerprint is a lowercase SHA-256 hex digest. The client defines its inputs and validates the response for each feature. Payloads are limited to 512 KiB of serialized data and 1 MiB per request. No server change is needed for another language or feature.
+
+For Japanese Furigana v1, hash the UTF-8 bytes of `JSON.stringify([title, ...lyricLineTexts])` excluding timing. Store `{kana, lines}` where kana is the title reading and lines contains one array per lyric line. Each reading is `[start, end, hiragana]` with UTF-16 offsets and an exclusive end. Oto uses the local lyrics to reconstruct the display. Retiming or moving the file preserves the key.
+
 ## Audio Studio (0.5.0)
 
 Disabled by default. Set `OTO_ENABLE_AUDIO=true` in the container environment and recreate the bridge to allow authenticated MP3 replacement. Use one writer and test with copies first. Keep the backup mount persistent, writable, separate from all music libraries and large enough for originals, intermediate audio and retained edits. The image includes FFmpeg. For native runs put ffmpeg on PATH. The same MP3 permission and ownership restrictions as emotion editing apply.

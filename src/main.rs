@@ -1,6 +1,7 @@
 mod audio;
 mod emotions;
 mod library;
+mod metadata;
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
@@ -209,6 +210,7 @@ async fn main() {
                 response
             },
         ))
+        .route("/v1/metadata", post(metadata::metadata))
         .route("/v1/audio", post(audio_edit))
         .route("/v1/emotions", post(emotions))
         .route("/v1/lyrics", post(lyrics))

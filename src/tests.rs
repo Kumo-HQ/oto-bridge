@@ -177,3 +177,56 @@ fn resolves_only_unique_audio() {
     std::fs::write(dir.path().join("music/copy.wav"), b"audio").unwrap();
     assert_eq!(lib.resolve(5, &hash).unwrap(), None);
 }
+
+fn metadata_req(language: &str, feature: &str, schema: u32, data: Value) -> metadata::Metadata {
+    serde_json::from_value(json!({"language":language,"feature":feature,"schema":schema,"fingerprint":"a".repeat(64),"data":data})).unwrap()
+}
+#[test]
+fn metadata_is_isolated_immutable_and_language_agnostic() {
+    let (dir, lib) = fixture();
+    let get = |lang: &str, feature: &str, schema: u32, data: Value| {
+        metadata::handle(&lib, metadata_req(lang, feature, schema, data)).unwrap()
+    };
+    assert!(get("ja", "furigana", 1, Value::Null)["data"].is_null());
+    let readings = json!({"lines":[[[0,1,"よる"]]]});
+    assert_eq!(get("ja", "furigana", 1, readings.clone())["created"], true);
+    assert_eq!(
+        get("ja", "furigana", 1, json!({"other":1}))["data"],
+        readings
+    );
+    assert_eq!(get("ja", "furigana", 1, Value::Null)["data"], readings);
+    assert!(get("ja", "furigana", 2, Value::Null)["data"].is_null());
+    assert!(get("ja", "translation", 1, Value::Null)["data"].is_null());
+    assert_eq!(
+        get("yue-hk", "jyutping", 1, json!({"romanized":["je6"]}))["created"],
+        true
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("music/夜.flac")).unwrap(),
+        b"audio"
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("music")).unwrap().count(),
+        1
+    );
+}
+#[test]
+fn metadata_rejects_bad_keys_and_payloads() {
+    let (_dir, lib) = fixture();
+    for req in [
+        metadata_req("../escape", "test", 1, Value::Null),
+        metadata_req("ja", "a/b", 1, Value::Null),
+        metadata_req("ja", "test", 0, Value::Null),
+        metadata_req("ja", "test", 1, json!([])),
+        metadata_req("ja", "test", 1, json!({"s":"x".repeat(524288)})),
+    ] {
+        assert!(metadata::handle(&lib, req).is_err());
+    }
+}
+#[cfg(unix)]
+#[test]
+fn metadata_rejects_symlinked_directory() {
+    let (dir, lib) = fixture();
+    std::os::unix::fs::symlink(dir.path().join("music"), lib.backups.join("metadata")).unwrap();
+    assert!(metadata::handle(&lib, metadata_req("ja", "test", 1, json!({}))).is_err());
+}
