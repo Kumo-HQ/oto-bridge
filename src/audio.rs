@@ -26,12 +26,20 @@ const CUT: Failure = (
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Edit {
+    lyric_mode: Option<LyricMode>,
     path: String,
     action: String,
     version: Option<String>,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
     lyrics: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum LyricMode {
+    Shift,
+    Preserve,
+    Detach,
 }
 fn version(mp3: &[u8], lrc: Option<&[u8]>) -> String {
     hash(format!("{}:{}", hash(mp3), lrc.map(hash).unwrap_or_default()).as_bytes())
@@ -218,7 +226,7 @@ impl Library {
         };
         if e.action == "inspect" {
             return Ok(
-                json!({"version":v,"canRestore":parent.is_some(),"lyrics":old.as_ref().map(|b|String::from_utf8_lossy(b).into_owned())}),
+                json!({"lyricModes":["shift","preserve","detach"],"version":v,"canRestore":parent.is_some(),"lyrics":old.as_ref().map(|b|String::from_utf8_lossy(b).into_owned())}),
             );
         }
         if e.version.as_ref() != Some(&v) {
@@ -231,13 +239,18 @@ impl Library {
                 if start >= end || end > 86400000 {
                     return Err(CUT);
                 }
-                let text = match old.as_deref() {
-                    Some(b) => Some(std::str::from_utf8(b).map_err(|_| LRC)?),
-                    None => e.lyrics.as_deref(),
+                let words = match e.lyric_mode.unwrap_or(LyricMode::Shift) {
+                    LyricMode::Preserve => old.clone(),
+                    LyricMode::Detach => None,
+                    LyricMode::Shift => {
+                        let text = match old.as_deref() {
+                            Some(b) => Some(std::str::from_utf8(b).map_err(|_| LRC)?),
+                            None => e.lyrics.as_deref(),
+                        };
+                        text.map(|t| shift(t, start, end).map(String::into_bytes))
+                            .transpose()?
+                    }
                 };
-                let words = text
-                    .map(|t| shift(t, start, end).map(String::into_bytes))
-                    .transpose()?;
                 (trim(&before, start, end, &self.backups)?, words)
             }
             _ => return Err(BAD),
@@ -377,6 +390,7 @@ mod tests {
             start_ms: Some(2000),
             end_ms: Some(5000),
             lyrics: None,
+            lyric_mode: None,
         };
         let old = lib.edit_audio(req("inspect", None)).unwrap()["version"]
             .as_str()
@@ -397,6 +411,31 @@ mod tests {
         lib.edit_audio(req("restore", Some(after))).unwrap();
         assert_eq!(load(&path).unwrap(), original);
         assert_eq!(fs::read_to_string(&side).unwrap(), text);
+        // All cues precede the selected audio. The default still guards against
+        // accidental removal. Both explicit alternatives must be reversible.
+        let early = "[00:01.00]earlier";
+        fs::write(&side, early).unwrap();
+        let ver = version(&original, Some(early.as_bytes()));
+        assert!(lib.edit_audio(req("trim", Some(ver.clone()))).is_err());
+        for detach in [false, true] {
+            let mut edit = req("trim", Some(ver.clone()));
+            edit.lyric_mode = Some(if detach {
+                LyricMode::Detach
+            } else {
+                LyricMode::Preserve
+            });
+            let result = lib.edit_audio(edit).unwrap();
+            if detach {
+                assert!(!side.exists());
+                assert!(result["lyrics"].is_null());
+            } else {
+                assert_eq!(fs::read_to_string(&side).unwrap(), early);
+            }
+            let next = result["version"].as_str().unwrap().to_owned();
+            lib.edit_audio(req("restore", Some(next))).unwrap();
+            assert_eq!(load(&path).unwrap(), original);
+            assert_eq!(fs::read_to_string(&side).unwrap(), early);
+        }
         fs::remove_file(&side).unwrap();
         let v = version(&original, None);
         let mut local = req("trim", Some(v));
